@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Web EDL Generator</title>
+    <style>
+        body { font-family: monospace; background: #1a1a1a; color: #eee; display: grid; grid-template-columns: 3fr 1fr; height: 100vh; margin: 0; overflow: hidden; }
+        #left-col { padding: 20px; overflow-y: auto; border-right: 1px solid #444; }
+        #right-col { padding: 20px; background: #252525; display: flex; flex-direction: column; gap: 10px; }
+        
+        .segment { display: flex; align-items: flex-start; margin-bottom: 5px; padding: 5px; border-radius: 4px; }
+        .segment:hover { background: #333; }
+        .segment input { margin-right: 10px; margin-top: 5px; }
+        .timestamp { color: #888; margin-right: 10px; font-weight: bold; min-width: 50px; cursor: pointer; }
+        .timestamp:hover { color: #4CAF50; text-decoration: underline; }
+        .text { flex: 1; }
+
+        button { padding: 10px; cursor: pointer; background: #444; color: white; border: none; font-family: monospace; }
+        button:hover { background: #555; }
+        button.primary { background: #007acc; }
+        button.success { background: #2da44e; }
+        button.danger { background: #d73a49; }
+        
+        video { width: 100%; margin-bottom: 20px; }
+        input[type="file"] { margin-bottom: 10px; }
+    </style>
+</head>
+<body>
+
+    <div id="left-col">
+        <h3>1. Select SRT File</h3>
+        <input type="file" id="srtInput" accept=".srt">
+        <div id="transcript-list"></div>
+    </div>
+
+    <div id="right-col">
+        <h3>2. Select Video (for preview)</h3>
+        <input type="file" id="videoInput" accept="video/*, audio/*">
+        <video id="player" controls></video>
+
+        <h3>3. Actions</h3>
+        <button onclick="checkRest()" class="primary">Check Rest (])</button>
+        <button onclick="uncheckRest()" class="danger">Uncheck Rest ([)</button>
+        <button onclick="exportEDL()" class="success">Download EDL</button>
+        <div id="status" style="color: yellow; margin-top: 10px;">Ready.</div>
+    </div>
+
+<script>
+    let segments = [];
+    let fps = 24; // Default
+    let lastFocusedIndex = -1;
+
+    // --- PARSERS ---
+
+    // Simple SRT Parser
+    function parseSRT(text) {
+        const pattern = /(\d+)\n(\d{2}:\d{2}:\d{2},\d{3}) --> (\d{2}:\d{2}:\d{2},\d{3})\n([\s\S]*?)(?=\n\n|\n*$)/g;
+        const result = [];
+        let match;
+        while ((match = pattern.exec(text)) !== null) {
+            result.push({
+                index: match[1],
+                start: timeToSeconds(match[2]),
+                end: timeToSeconds(match[3]),
+                text: match[4].replace(/\n/g, " ")
+            });
+        }
+        return result;
+    }
+
+    function timeToSeconds(timeString) {
+        const parts = timeString.split(':');
+        const secondsParts = parts[2].split(',');
+        return parseInt(parts[0]) * 3600 + parseInt(parts[1]) * 60 + parseInt(secondsParts[0]) + parseInt(secondsParts[1]) / 1000;
+    }
+
+    function secondsToFrame(seconds) {
+        const totalFrames = Math.floor(seconds * fps);
+        const ff = totalFrames % fps;
+        const totalSec = Math.floor(totalFrames / fps);
+        const ss = totalSec % 60;
+        const mm = Math.floor((totalSec / 60) % 60);
+        const hh = Math.floor(totalSec / 3600);
+        return `${pad(hh)}:${pad(mm)}:${pad(ss)}:${pad(ff)}`;
+    }
+
+    function pad(num) { return num.toString().padStart(2, '0'); }
+
+    // --- UI LOGIC ---
+
+    document.getElementById('srtInput').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            segments = parseSRT(e.target.result);
+            renderList();
+            document.getElementById('status').textContent = `Loaded ${segments.length} lines.`;
+        };
+        reader.readAsText(file);
+    });
+
+    document.getElementById('videoInput').addEventListener('change', function(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const url = URL.createObjectURL(file);
+        document.getElementById('player').src = url;
+        document.getElementById('status').textContent = "Video loaded for preview.";
+    });
+
+    function renderList() {
+        const container = document.getElementById('transcript-list');
+        container.innerHTML = '';
+        segments.forEach((seg, index) => {
+            const div = document.createElement('div');
+            div.className = 'segment';
+            div.innerHTML = `
+                <input type="checkbox" id="chk-${index}" onfocus="lastFocusedIndex=${index}">
+                <span class="timestamp" onclick="seekVideo(${seg.start})">[${formatTimeDisplay(seg.start)}]</span>
+                <span class="text">${seg.text}</span>
+            `;
+            container.appendChild(div);
+            seg.element = div; // store ref
+        });
+    }
+
+    function formatTimeDisplay(sec) {
+        const m = Math.floor(sec / 60);
+        const s = Math.floor(sec % 60);
+        return `${pad(m)}:${pad(s)}`;
+    }
+
+    function seekVideo(time) {
+        document.getElementById('player').currentTime = time;
+        document.getElementById('player').play();
+    }
+
+    // --- EDITING ACTIONS ---
+
+    function checkRest() {
+        if(lastFocusedIndex === -1) return;
+        for(let i = lastFocusedIndex; i < segments.length; i++) {
+            document.getElementById(`chk-${i}`).checked = true;
+        }
+    }
+
+    function uncheckRest() {
+        if(lastFocusedIndex === -1) return;
+        for(let i = lastFocusedIndex; i < segments.length; i++) {
+            document.getElementById(`chk-${i}`).checked = false;
+        }
+    }
+    
+    // Keyboard shortcuts
+    document.addEventListener('keydown', (e) => {
+        if (e.key === ']') checkRest();
+        if (e.key === '[') uncheckRest();
+    });
+
+    // --- EDL EXPORT ---
+
+    function mergeRanges(selectedSegments) {
+        if (selectedSegments.length === 0) return [];
+        const ranges = selectedSegments.map(s => ({start: s.start, end: s.end}));
+        ranges.sort((a, b) => a.start - b.start);
+        
+        const merged = [ranges[0]];
+        for (let i = 1; i < ranges.length; i++) {
+            const prev = merged[merged.length - 1];
+            const curr = ranges[i];
+            if (curr.start <= prev.end + 0.1) {
+                prev.end = Math.max(prev.end, curr.end);
+            } else {
+                merged.push(curr);
+            }
+        }
+        return merged;
+    }
+
+    function exportEDL() {
+        const selected = segments.filter((_, i) => document.getElementById(`chk-${i}`).checked);
+        if (selected.length === 0) {
+            alert("No segments selected!");
+            return;
+        }
+
+        const ranges = mergeRanges(selected);
+        const filename = document.getElementById('videoInput').files[0]?.name || "video";
+        const reelName = filename.replace(/\s/g, '_').substring(0, 8).toUpperCase();
+        
+        let edlContent = "TITLE: WEB_GENERATED_EDL\nFCM: NON-DROP FRAME\n";
+        let recStart = 3600; // 01:00:00:00
+
+        ranges.forEach((range, i) => {
+            const duration = range.end - range.start;
+            const index = (i + 1).toString().padStart(3, '0');
+            
+            edlContent += `${index}  ${reelName} V     C        `;
+            edlContent += `${secondsToFrame(range.start)} ${secondsToFrame(range.end)} `;
+            edlContent += `${secondsToFrame(recStart)} ${secondsToFrame(recStart + duration)}\n`;
+            
+            recStart += duration;
+        });
+
+        downloadFile(`${filename}.edl`, edlContent);
+    }
+
+    function downloadFile(filename, content) {
+        const blob = new Blob([content], { type: 'text/plain' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+    }
+</script>
+</body>
+</html>
